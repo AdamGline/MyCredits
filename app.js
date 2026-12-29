@@ -723,17 +723,25 @@ function renderCardActionDots(c) {
   document.getElementById('cardActionProgressPct').textContent = pct + '%';
 }
 async function toggleCardPayment(cardId, idx, total, currentDone) {
+  if (!db || !Number.isInteger(total) || total < 1) { showToast('Не удалось обновить платежи'); return; }
   haptic(10);
-  const newDone = idx < currentDone ? idx : idx + 1;
-  await db.collection('credits').doc(cardId).update(newDone < total ? { donePayments: newDone, paid: false } : { donePayments: newDone }).catch(() => { });
-  closeCardAction();
+  const safeDone = Math.max(0, Math.min(total, Number(currentDone) || 0));
+  const newDone = idx < safeDone ? idx : Math.min(total, idx + 1);
+  try {
+    // Статус оплачено всегда синхронизирован со счётчиком: иначе карта
+    // может остаться активной при выполнении последнего платежа.
+    await db.collection('credits').doc(cardId).update({ donePayments: newDone, paid: newDone >= total });
+    closeCardAction();
+  } catch (e) { console.error('toggleCardPayment:', e); showToast('Не удалось сохранить платёж'); }
 }
 async function resetCardPayments() {
-  if (!selectedCardId) return;
+  if (!selectedCardId || !db) return;
   const c = cards.find(x => x.id === selectedCardId);
   const rd = c ? getResetDayFor(c, true) : 1;
-  await db.collection('credits').doc(selectedCardId).update({ donePayments: 0, paid: false, lastResetMonth: getPeriodKeyForToday(rd) }).catch(() => { });
-  closeCardAction(); haptic(15);
+  try {
+    await db.collection('credits').doc(selectedCardId).update({ donePayments: 0, paid: false, lastResetMonth: getPeriodKeyForToday(rd) });
+    closeCardAction(); haptic(15); showToast('Платежи сброшены');
+  } catch (e) { console.error('resetCardPayments:', e); showToast('Не удалось сбросить платежи'); }
 }
 function openEditCard(c) {
   cardEditMode = true; cardEditId = c.id;
@@ -755,7 +763,14 @@ function openEditCard(c) {
 function openCardEdit() { const c = cards.find(x => x.id === selectedCardId); if (!c) return; closeCardAction(); openEditCard(c); }
 function showCardDeleteConfirm() { closeCardAction(); setTimeout(() => document.getElementById('cardDeleteOverlay').classList.add('active'), 100); }
 function closeCardDelete() { document.getElementById('cardDeleteOverlay').classList.remove('active'); }
-async function doCardDelete() { if (selectedCardId) { await db.collection('credits').doc(selectedCardId).delete().catch(() => { }); showToast('Карта удалена'); haptic(15); } closeCardDelete(); selectedCardId = null; }
+async function doCardDelete() {
+  if (!selectedCardId || !db) return;
+  const id = selectedCardId;
+  try {
+    await db.collection('credits').doc(id).delete();
+    showToast('Карта удалена'); haptic(15); closeCardDelete(); selectedCardId = null;
+  } catch (e) { console.error('doCardDelete:', e); showToast('Не удалось удалить карту'); }
+}
 
 function renderCards() {
   const section = document.getElementById('cardsSection'); const list = document.getElementById('cardList');
@@ -805,21 +820,26 @@ function renderCards() {
 }
 
 async function toggleCardFull(cardId) {
-  const c = cards.find(x => x.id === cardId); if (!c) return;
+  const c = cards.find(x => x.id === cardId); if (!c || !db) return;
   haptic(20);
   const eff = (c.payments || 0) > 0 ? c.payments : 1;
   const patch = isCardPaid(c) ? { donePayments: 0, paid: false } : { donePayments: eff, paid: true };
-  await db.collection('credits').doc(cardId).update(patch).catch(() => { });
-  haptic([30, 50, 30]);
+  try {
+    await db.collection('credits').doc(cardId).update(patch);
+    haptic([30, 50, 30]);
+  } catch (e) { console.error('toggleCardFull:', e); showToast('Не удалось обновить карту'); }
 }
 async function cardPaymentStep(cardId, currentDone, total, delta) {
-  const newDone = Math.max(0, Math.min(total, currentDone + delta));
-  if (newDone === currentDone) return;
+  const safeTotal = Math.max(0, Number(total) || 0);
+  const safeCurrent = Math.max(0, Math.min(safeTotal, Number(currentDone) || 0));
+  const newDone = Math.max(0, Math.min(safeTotal, safeCurrent + (Number(delta) || 0)));
+  if (newDone === safeCurrent) return;
+  if (!db) { showToast('Нет связи с базой данных'); return; }
   haptic(10);
   try {
-    await db.collection('credits').doc(cardId).update(newDone < total ? { donePayments: newDone, paid: false } : { donePayments: newDone });
-    if (newDone >= total) haptic(15);
-  } catch (e) { console.error(e); showToast('Ошибка обновления'); }
+    await db.collection('credits').doc(cardId).update({ donePayments: newDone, paid: safeTotal > 0 && newDone >= safeTotal });
+    if (newDone >= safeTotal) haptic(15);
+  } catch (e) { console.error('cardPaymentStep:', e); showToast('Ошибка обновления'); }
 }
 
 // ========== НАСТРОЙКИ ==========
@@ -1052,26 +1072,66 @@ function closeEditAccount() { document.getElementById('editAccountOverlay').clas
 async function saveAccountChanges() {
   if (!db) { showToast('Нет связи'); return; }
   const newNick = document.getElementById('editNickname').value.trim();
-  const oldPass = document.getElementById('editOldPass').value; const newPass = document.getElementById('editNewPass').value; const confirmPass = document.getElementById('editConfirmPass').value;
+  const oldPass = document.getElementById('editOldPass').value;
+  const newPass = document.getElementById('editNewPass').value;
+  const confirmPass = document.getElementById('editConfirmPass').value;
   if (!authUser) return;
-  let updates = [];
-  if (newNick && newNick !== authUser.displayName) {
-    const newNickLower = newNick.toLowerCase();
-    if (!newNick.match(/^[a-zA-Z0-9_]{3,20}$/)) { showToast('Логин: 3-20 символов'); return; }
-    const existing = await db.collection('usernames').doc(newNickLower).get();
-    if (existing.exists && existing.data().uid !== authUser.uid) { showToast('Логин занят'); return; }
-    if (authUser.displayName) await db.collection('usernames').doc(authUser.displayName.toLowerCase()).delete();
-    await db.collection('usernames').doc(newNickLower).set({ uid: authUser.uid, email: authUser.email });
-    updates.push(authUser.updateProfile({ displayName: newNick })); updates.push(db.collection('users').doc(authUser.uid).set({ displayName: newNick }, { merge: true }));
+
+  if (newNick && newNick !== authUser.displayName && !/^[a-zA-Z0-9_]{3,20}$/.test(newNick)) {
+    showToast('Логин: 3-20 символов'); return;
   }
   if (newPass) {
     if (newPass.length < 6) { showToast('Мин. 6 символов'); return; }
     if (newPass !== confirmPass) { showToast('Пароли не совпадают'); return; }
     if (!oldPass) { showToast('Введите текущий пароль'); return; }
-    const credential = firebase.auth.EmailAuthProvider.credential(authUser.email, oldPass);
-    try { await authUser.reauthenticateWithCredential(credential); updates.push(authUser.updatePassword(newPass)); } catch (e) { showToast('Неверный пароль'); return; }
+    try {
+      const credential = firebase.auth.EmailAuthProvider.credential(authUser.email, oldPass);
+      await authUser.reauthenticateWithCredential(credential);
+    } catch (e) { showToast('Неверный пароль'); return; }
   }
-  try { await Promise.all(updates); showToast('Профиль обновлён'); closeEditAccount(); if (authUser.displayName) document.getElementById('settingsDisplayName').textContent = authUser.displayName; else document.getElementById('settingsDisplayName').textContent = authUser.email.split('@')[0]; updateEmailStatusUI(); } catch (e) { showToast('Ошибка: ' + e.message); }
+
+  const oldNick = authUser.displayName || '';
+  const uid = authUser.uid;
+  let nicknameChanged = false;
+  try {
+    if (newNick && newNick !== oldNick) {
+      const newNickLower = newNick.toLowerCase();
+      const newRef = db.collection('usernames').doc(newNickLower);
+      const oldRef = oldNick ? db.collection('usernames').doc(oldNick.toLowerCase()) : null;
+      // Проверка занятости и перенос имени выполняются атомарно.
+      await db.runTransaction(async transaction => {
+        const newSnap = await transaction.get(newRef);
+        if (newSnap.exists && newSnap.data().uid !== uid) throw new Error('USERNAME_TAKEN');
+        let oldSnap = null;
+        if (oldRef && oldNick.toLowerCase() !== newNickLower) oldSnap = await transaction.get(oldRef);
+        transaction.set(newRef, { uid, email: authUser.email });
+        if (oldSnap && oldSnap.exists && oldSnap.data().uid === uid) transaction.delete(oldRef);
+      });
+      try {
+        await authUser.updateProfile({ displayName: newNick });
+        await db.collection('users').doc(uid).set({ displayName: newNick }, { merge: true });
+        nicknameChanged = true;
+      } catch (profileError) {
+        // Откатываем индекс логина, если профиль Firebase не обновился.
+        await db.runTransaction(async transaction => {
+          const newSnap = await transaction.get(newRef);
+          if (newSnap.exists && newSnap.data().uid === uid) transaction.delete(newRef);
+          if (oldRef) transaction.set(oldRef, { uid, email: authUser.email });
+        });
+        throw profileError;
+      }
+    }
+    if (newPass) await authUser.updatePassword(newPass);
+    showToast('Профиль обновлён');
+    closeEditAccount();
+    const display = authUser.displayName || authUser.email.split('@')[0];
+    document.getElementById('settingsDisplayName').textContent = display;
+    updateEmailStatusUI();
+  } catch (e) {
+    console.error('saveAccountChanges:', e);
+    if (e.message === 'USERNAME_TAKEN') showToast('Логин занят');
+    else showToast('Не удалось сохранить профиль. ' + (e.message || 'Попробуйте ещё раз'));
+  }
 }
 function openDeleteAccount() { closeSettings(); setTimeout(() => { document.getElementById('deleteAccPass').value = ''; document.getElementById('deleteAccountOverlay').classList.add('active'); }, 200); }
 function closeDeleteAccount() { document.getElementById('deleteAccountOverlay').classList.remove('active'); }
@@ -1085,12 +1145,26 @@ async function doDeleteAccount() {
     await authUser.reauthenticateWithCredential(credential);
     const uid = authUser.uid; const displayName = authUser.displayName;
     if (creditsUnsubscribe) { creditsUnsubscribe(); creditsUnsubscribe = null; } _loadedUid = null;
+    // Firestore ограничивает batch 500 операциями. Удаляем документы
+    // небольшими порциями; повторный запуск безопасен, если предыдущая
+    // попытка завершилась после удаления только части документов.
     const creditsSnap = await db.collection('credits').where('userId', '==', uid).get();
-    const batch = db.batch();
-    creditsSnap.forEach(doc => batch.delete(doc.ref));
-    if (displayName) batch.delete(db.collection('usernames').doc(displayName.toLowerCase()));
-    batch.delete(db.collection('users').doc(uid));
-    await batch.commit(); await authUser.delete();
+    const docs = creditsSnap.docs;
+    const DELETE_CHUNK_SIZE = 400;
+    for (let offset = 0; offset < docs.length; offset += DELETE_CHUNK_SIZE) {
+      const batch = db.batch();
+      docs.slice(offset, offset + DELETE_CHUNK_SIZE).forEach(doc => batch.delete(doc.ref));
+      await batch.commit();
+    }
+    const cleanupBatch = db.batch();
+    if (displayName) {
+      const usernameRef = db.collection('usernames').doc(displayName.toLowerCase());
+      const usernameSnap = await usernameRef.get();
+      if (usernameSnap.exists && usernameSnap.data().uid === uid) cleanupBatch.delete(usernameRef);
+    }
+    cleanupBatch.delete(db.collection('users').doc(uid));
+    await cleanupBatch.commit();
+    await authUser.delete();
     if (creditsUnsubscribe) { creditsUnsubscribe(); creditsUnsubscribe = null; }
     sessionStorage.removeItem('pin_ok'); sessionStorage.removeItem('session_started'); sessionStorage.removeItem('all_paid_shown');
     ls.rm(PIN_K); ls.rm(PIN_LEN_K); ls.rm(BIO_K); ls.rm('crt_bio_cred_id');

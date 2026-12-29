@@ -9,7 +9,13 @@ self.addEventListener('install', event => {
   event.waitUntil(caches.open(CACHE_NAME).then(cache => Promise.allSettled(ASSETS_TO_CACHE.map(url => cache.add(url.indexOf('http') === 0 ? url : new Request(url, { cache: 'reload' })).catch(err => console.warn('Cache miss:', url, err))))));
 });
 self.addEventListener('activate', event => {
-  event.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(key => key !== CACHE_NAME && key !== 'crt-notif-data').map(key => caches.delete(key)))).then(() => self.clients.claim()));
+  event.waitUntil(caches.keys()
+    .then(keys => Promise.all(keys
+      // Удаляем только устаревшие кэши этого приложения. Не трогаем
+      // кэши других приложений, установленных на том же origin.
+      .filter(key => key.startsWith('credits-cache-') && key !== CACHE_NAME)
+      .map(key => caches.delete(key))))
+    .then(() => self.clients.claim()));
 });
 self.addEventListener('fetch', event => {
   if (event.request.method !== 'GET') return;
