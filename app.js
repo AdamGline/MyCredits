@@ -5,9 +5,28 @@ function hideStartupLoader() { const el = document.getElementById('globalLoader'
 // ========== FIREBASE ==========
 let auth, db;
 function _initFirebase() {
-  if (window._fbAppInited) return;
+  if (window._fbAppInited || window._fbInitPending) return;
+  // Firebase SDK scripts must be ready before initialization. A transient load race
+  // must not permanently leave auth/db undefined (which disables login and reset).
+  if (typeof firebase === 'undefined') {
+    window._fbInitPending = true;
+    let attempts = 0;
+    const retry = () => {
+      if (typeof firebase !== 'undefined') {
+        window._fbInitPending = false;
+        _initFirebase();
+      } else if (++attempts < 80) {
+        setTimeout(retry, 150);
+      } else {
+        window._fbInitPending = false;
+        console.error('Firebase SDK did not load');
+        authResolved = true; window.authUser = null; splashTimerDone = true; hideStartupLoader(); evaluateLaunch();
+      }
+    };
+    retry();
+    return;
+  }
   window._fbAppInited = true;
-  if (typeof firebase === 'undefined') { authResolved = true; window.authUser = null; splashTimerDone = true; hideStartupLoader(); evaluateLaunch(); return; }
   const firebaseConfig = {
     apiKey: "AIzaSyB15_LES6x8ZO6FvfkZ-uLdn6ytKO6ZTaM",
     authDomain: "my-credits-804ab.firebaseapp.com",
@@ -1002,6 +1021,73 @@ async function sendVerificationEmail() {
   try { await authUser.sendEmailVerification({ url: window.location.origin + window.location.pathname, handleCodeInApp: false }); showToast('Письмо отправлено!'); }
   catch (e) { if (e.code === 'auth/too-many-requests') showToast('Слишком много запросов'); else showToast('Ошибка отправки'); }
 }
+function openPasswordReset() {
+  if (!isLoginMode) return;
+  const loginValue = document.getElementById('authEmailOrNick')?.value.trim() || '';
+  const resetInput = document.getElementById('resetEmailOrNick');
+  if (resetInput) resetInput.value = loginValue;
+  const status = document.getElementById('resetPasswordStatus');
+  if (status) { status.style.display = 'none'; status.className = 'auth-reset-status'; status.textContent = ''; }
+  const btn = document.getElementById('resetPasswordBtn');
+  if (btn) { btn.disabled = false; btn.textContent = 'Сбросить пароль'; }
+  document.getElementById('authLoginPanel').style.display = 'none';
+  document.getElementById('authResetPanel').style.display = 'flex';
+  setTimeout(() => resetInput?.focus(), 80);
+}
+function closePasswordReset() {
+  document.getElementById('authResetPanel').style.display = 'none';
+  document.getElementById('authLoginPanel').style.display = 'flex';
+  const input = document.getElementById('authEmailOrNick');
+  if (input) input.focus();
+}
+function setPasswordResetStatus(message, type) {
+  const status = document.getElementById('resetPasswordStatus');
+  if (!status) return;
+  status.textContent = message;
+  status.className = 'auth-reset-status ' + (type || '');
+  status.style.display = 'block';
+}
+async function doPasswordReset() {
+  if (!auth || !db) { setPasswordResetStatus('Сервис авторизации ещё загружается. Обновите страницу и попробуйте снова.', 'error'); return; }
+  const input = document.getElementById('resetEmailOrNick');
+  const value = input ? input.value.trim() : '';
+  if (!value) { setPasswordResetStatus('Введите никнейм или email.', 'error'); input?.focus(); return; }
+  const btn = document.getElementById('resetPasswordBtn');
+  if (btn) { btn.disabled = true; btn.textContent = 'Отправляем…'; }
+  try {
+    let email = value;
+    if (!value.includes('@')) {
+      if (!/^[a-zA-Z0-9_]{3,20}$/.test(value)) {
+        setPasswordResetStatus('Никнейм должен содержать от 3 до 20 символов: латинские буквы, цифры или _.', 'error');
+        return;
+      }
+      email = await withTimeout(resolveEmailFromNick(value.toLowerCase()), 15000, 'timeout');
+      if (!email) {
+        setPasswordResetStatus('Не удалось найти аккаунт по этому никнейму. Проверьте написание или укажите email.', 'error');
+        return;
+      }
+    } else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)) {
+      setPasswordResetStatus('Проверьте правильность email.', 'error');
+      return;
+    }
+    await withTimeout(auth.sendPasswordResetEmail(email, {
+      url: window.location.origin + window.location.pathname,
+      handleCodeInApp: false
+    }), 20000, 'timeout');
+    setPasswordResetStatus('Если аккаунт существует, письмо со ссылкой для сброса пароля отправлено на привязанную электронную почту. Проверьте также папку «Спам».', 'success');
+    if (btn) btn.textContent = 'Отправить письмо ещё раз';
+  } catch (e) {
+    console.error('Password reset error:', e);
+    if (e.code === 'timeout' || e.code === 'auth/network-request-failed' || e.code === 'unavailable') setPasswordResetStatus('Не удалось связаться с сервером. Проверьте интернет и попробуйте ещё раз.', 'error');
+    else if (e.code === 'auth/too-many-requests') setPasswordResetStatus('Слишком много запросов. Подождите немного и попробуйте позже.', 'error');
+    else if (e.code === 'auth/invalid-email') setPasswordResetStatus('Проверьте правильность email.', 'error');
+    else if (e.code === 'auth/user-not-found') setPasswordResetStatus('Если аккаунт существует, письмо будет отправлено на привязанную почту.', 'success');
+    else setPasswordResetStatus('Не удалось отправить письмо. Попробуйте позже.', 'error');
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
 async function doAuth() {
   if (!db || !auth) { showToast('Ошибка соединения'); return; }
   const pass = document.getElementById('authPassword').value;
@@ -1055,6 +1141,8 @@ async function doAuth() {
     isLoginMode = true;
     document.getElementById('authTitle').textContent = 'Войти в аккаунт'; document.getElementById('authBtn').textContent = 'Войти'; document.getElementById('authBtn').disabled = false;
     document.getElementById('authNameField').style.display = 'none'; document.getElementById('authConfirmField').style.display = 'none'; document.getElementById('authEmailOrNick').style.display = 'block';
+    const forgotAfterSignup = document.getElementById('forgotPasswordLink'); if (forgotAfterSignup) forgotAfterSignup.style.display = 'block';
+    document.getElementById('authResetPanel').style.display = 'none'; document.getElementById('authLoginPanel').style.display = 'flex';
     document.querySelector('.auth-switch-link').innerHTML = 'Нет аккаунта? <span>Зарегистрироваться</span>';
     document.getElementById('emailFieldLabel').textContent = 'Email или Логин'; document.getElementById('authEmailOrNick').placeholder = 'email@example.com или ваш логин'; document.getElementById('authEmailOrNick').value = email;
   } catch (e) {
@@ -1080,6 +1168,8 @@ async function doLogout() {
   isLoginMode = true;
   document.getElementById('authTitle').textContent = 'Войти в аккаунт'; document.getElementById('authBtn').textContent = 'Войти'; document.getElementById('authBtn').disabled = false;
   document.getElementById('authNameField').style.display = 'none'; document.getElementById('authConfirmField').style.display = 'none'; document.getElementById('authEmailOrNick').style.display = 'block';
+  const forgotAfterLogout = document.getElementById('forgotPasswordLink'); if (forgotAfterLogout) forgotAfterLogout.style.display = 'block';
+  document.getElementById('authResetPanel').style.display = 'none'; document.getElementById('authLoginPanel').style.display = 'flex';
   document.querySelector('.auth-switch-link').innerHTML = 'Нет аккаунта? <span>Зарегистрироваться</span>';
   document.getElementById('emailFieldLabel').textContent = 'Email или Логин'; document.getElementById('authEmailOrNick').placeholder = 'email@example.com или ваш логин';
   document.getElementById('app').classList.remove('visible'); document.getElementById('authScreen').style.display = 'flex';
@@ -1091,6 +1181,7 @@ function toggleAuthMode() {
   document.getElementById('authBtn').disabled = false;
   document.getElementById('authNameField').style.display = isLoginMode ? 'none' : 'flex';
   document.getElementById('authConfirmField').style.display = isLoginMode ? 'none' : 'flex';
+  const forgotLink = document.getElementById('forgotPasswordLink'); if (forgotLink) forgotLink.style.display = isLoginMode ? 'block' : 'none';
   document.getElementById('authEmailOrNick').style.display = 'block';
   const emailInput = document.getElementById('authEmailOrNick'); const emailLabel = document.getElementById('emailFieldLabel');
   if (isLoginMode) { emailInput.type = 'text'; emailInput.placeholder = 'email@example.com или ваш логин'; emailLabel.textContent = 'Email или Логин'; }

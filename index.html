@@ -17,9 +17,9 @@
 <link rel="preload" as="image" href="logo.png">
 <link rel="preconnect" href="https://www.gstatic.com">
 <link rel="dns-prefetch" href="https://www.gstatic.com">
-<script defer src="https://www.gstatic.com/firebasejs/10.8.1/firebase-app-compat.js"></script>
-<script defer src="https://www.gstatic.com/firebasejs/10.8.1/firebase-auth-compat.js"></script>
-<script defer src="https://www.gstatic.com/firebasejs/10.8.1/firebase-firestore-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.8.1/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.8.1/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.8.1/firebase-firestore-compat.js"></script>
 <script>if(sessionStorage.getItem('session_started')=='1'){document.documentElement.classList.add('no-splash');}try{var _a=localStorage.getItem('crt_accent_v1');if(_a){document.documentElement.setAttribute('data-accent',_a);}}catch(e){}</script>
 <style>
 * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -61,6 +61,11 @@ input, textarea, select { -webkit-user-select: text; user-select: text; }
 .auth-logo-sub { font-size: 1.5rem; font-weight: 800; letter-spacing: -0.3px; text-align: center; white-space: nowrap; color: var(--on-accent); }
 .auth-sheet { position: relative; width: 100%; background: var(--surface); border-radius: 24px 24px 0 0; padding: 28px 24px 20px; display: flex; flex-direction: column; gap: 14px; border-top: 1px solid var(--border); box-shadow: 0 -4px 24px rgba(0,0,0,0.06); }
 .auth-sheet-handle { width: 36px; height: 4px; background: var(--border); border-radius: 2px; margin: 0 auto 6px; }
+.auth-panel { display: flex; flex-direction: column; gap: 14px; width: 100%; }
+.auth-reset-description { color: var(--text-2); font-size: 0.88rem; line-height: 1.5; text-align: center; margin: -2px 2px 2px; }
+.auth-reset-status { border-radius: 12px; padding: 12px 14px; font-size: 0.84rem; line-height: 1.45; text-align: center; background: var(--surface-2); color: var(--text); }
+.auth-reset-status.success { border: 1px solid rgba(30, 150, 90, 0.28); }
+.auth-reset-status.error { border: 1px solid rgba(210, 70, 70, 0.3); }
 .auth-sheet-title { font-size: 1.1rem; font-weight: 700; color: var(--text); text-align: center; margin-bottom: 2px; }
 .auth-input-group { display: flex; flex-direction: column; gap: 10px; }
 .auth-field { display: flex; flex-direction: column; gap: 5px; }
@@ -75,6 +80,116 @@ input, textarea, select { -webkit-user-select: text; user-select: text; }
 .auth-switch-link span { color: var(--accent-dark); font-weight: 600; }
 .auth-resend-link { font-size: 0.78rem; color: var(--text-2); text-align: center; cursor: pointer; margin-top: -4px; display: none; }
 .auth-resend-link span { color: var(--accent-dark); font-weight: 600; }
+#forgotPasswordLink { margin-top: 2px; padding: 3px 0; }
+
+/* Единый стиль авторизации с основным интерфейсом */
+.auth-screen {
+  background: var(--bg);
+  justify-content: flex-start;
+  align-items: center;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: max(24px, env(safe-area-inset-top)) 16px max(24px, env(safe-area-inset-bottom));
+  gap: 0;
+}
+.auth-logo-area {
+  position: relative;
+  inset: auto;
+  width: 100%;
+  padding: 0;
+  margin: auto auto 18px;
+  flex: 0 0 auto;
+}
+.auth-logo-img {
+  width: 112px;
+  max-width: 112px;
+  height: 112px;
+  object-fit: contain;
+  border-radius: 22px;
+  margin: 0 auto 8px;
+}
+.auth-logo-sub {
+  color: var(--text);
+  font-size: 1rem;
+  font-weight: 700;
+  letter-spacing: -0.2px;
+  white-space: normal;
+  padding: 0 12px;
+}
+.auth-sheet {
+  width: 100%;
+  max-width: 440px;
+  flex: 0 0 auto;
+  margin: 0 auto auto;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 24px;
+  padding: 26px 22px 22px;
+  box-shadow: var(--shadow-md);
+  gap: 14px;
+}
+.auth-sheet-handle { display: none; }
+.auth-sheet-title {
+  font-size: 1.18rem;
+  letter-spacing: -0.25px;
+  margin-bottom: 4px;
+}
+.auth-panel { gap: 14px; }
+.auth-field { gap: 7px; }
+.auth-field-label { font-size: 0.75rem; letter-spacing: 0.045em; }
+.auth-field input {
+  min-height: 50px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface-2);
+  padding: 13px 15px;
+}
+.auth-field input:focus {
+  border-color: var(--accent-dark);
+  box-shadow: 0 0 0 3px rgba(var(--accent-rgb), 0.13);
+}
+.auth-submit-btn {
+  min-height: 50px;
+  padding: 14px 18px;
+  border-radius: 13px;
+  background: var(--text);
+  color: var(--bg);
+  margin-top: 3px;
+  box-shadow: var(--shadow);
+}
+[data-theme="dark"] .auth-submit-btn { background: var(--accent); color: var(--on-accent); }
+.auth-submit-btn:active { transform: scale(0.985); }
+.auth-switch-link { padding: 5px 0; line-height: 1.4; }
+.auth-switch-link span, .auth-resend-link span { color: var(--accent-text); }
+.auth-reset-description { font-size: 0.86rem; line-height: 1.55; text-align: left; margin: 0 1px 2px; }
+.auth-reset-status { border-radius: 12px; padding: 12px 14px; text-align: left; font-size: 0.84rem; line-height: 1.5; }
+.auth-reset-status.success {
+  background: rgba(44, 182, 125, 0.09);
+  border: 1px solid rgba(44, 182, 125, 0.28);
+  color: var(--text);
+}
+.auth-reset-status.error {
+  background: rgba(230, 57, 70, 0.08);
+  border: 1px solid rgba(230, 57, 70, 0.25);
+  color: var(--text);
+}
+.auth-submit-btn:focus-visible, .auth-switch-link:focus-visible, .auth-resend-link:focus-visible {
+  outline: 3px solid rgba(var(--accent-rgb), 0.45);
+  outline-offset: 3px;
+}
+@media (max-height: 700px) {
+  .auth-screen { padding-top: max(14px, env(safe-area-inset-top)); padding-bottom: max(14px, env(safe-area-inset-bottom)); }
+  .auth-logo-area { margin-bottom: 12px; }
+  .auth-logo-img { width: 82px; height: 82px; margin-bottom: 5px; }
+  .auth-sheet { padding: 20px 20px 18px; gap: 11px; }
+  .auth-panel { gap: 11px; }
+}
+@media (min-width: 600px) {
+  .auth-screen { padding-left: 24px; padding-right: 24px; }
+  .auth-sheet { padding: 30px 28px 26px; }
+}
+@media (prefers-reduced-motion: reduce) { .auth-submit-btn { transition: none; } }
+
 .app { opacity: 0; visibility: hidden; transition: opacity 0.4s ease; }
 .app.visible { opacity: 1; visibility: visible; }
 .summary-card { margin: 16px 16px 0; background: var(--text); border-radius: var(--radius); padding: 20px; color: var(--bg); position: relative; overflow: hidden; }
@@ -394,6 +509,7 @@ setTimeout(function(){s.classList.add('tinted');var c=getComputedStyle(document.
 </div>
 <div class="auth-sheet">
 <div class="auth-sheet-handle"></div>
+<div id="authLoginPanel" class="auth-panel">
 <div class="auth-sheet-title" id="authTitle">Войти в аккаунт</div>
 <div class="auth-input-group">
 <div class="auth-field" id="authNameField" style="display:none;"><div class="auth-field-label">Логин (уникальный)</div><input type="text" id="authName" placeholder="Введите логин" autocomplete="off"></div>
@@ -402,8 +518,20 @@ setTimeout(function(){s.classList.add('tinted');var c=getComputedStyle(document.
 <div class="auth-field" id="authConfirmField" style="display:none;"><div class="auth-field-label">Подтвердите пароль</div><input type="password" id="authConfirmPassword" placeholder="Повторите пароль" autocomplete="new-password"></div>
 </div>
 <button class="auth-submit-btn" id="authBtn" onclick="doAuth()">Войти</button>
+<div class="auth-resend-link" id="forgotPasswordLink" onclick="openPasswordReset()" style="display:block;">Забыли пароль? <span>Восстановить доступ</span></div>
 <div class="auth-switch-link" onclick="toggleAuthMode()">Нет аккаунта? <span>Зарегистрироваться</span></div>
 <div class="auth-resend-link" id="resendVerificationLink" onclick="sendVerificationEmail()" style="display:none;">Не пришло письмо? <span>Отправить повторно</span></div>
+</div>
+<div id="authResetPanel" class="auth-panel" style="display:none;">
+<div class="auth-sheet-title">Восстановление пароля</div>
+<div class="auth-reset-description">Укажите никнейм или email, указанный при регистрации. Мы отправим ссылку для создания нового пароля на привязанную электронную почту.</div>
+<div class="auth-input-group">
+<div class="auth-field"><label class="auth-field-label" for="resetEmailOrNick">Никнейм или email</label><input type="text" id="resetEmailOrNick" placeholder="Введите никнейм или email" autocomplete="username" autocapitalize="none"></div>
+</div>
+<div id="resetPasswordStatus" class="auth-reset-status" role="status" aria-live="polite" style="display:none;"></div>
+<button class="auth-submit-btn" id="resetPasswordBtn" onclick="doPasswordReset()">Сбросить пароль</button>
+<div class="auth-switch-link" onclick="closePasswordReset()">← Вернуться ко входу</div>
+</div>
 </div>
 </div>
 <div class="app" id="app">
