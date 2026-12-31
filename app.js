@@ -22,7 +22,14 @@ function _initFirebase() {
   auth.onAuthStateChanged(user => {
     clearTimeout(authResolveTimer);
     window.authUser = user || null; authResolved = true; splashTimerDone = true;
-    if (!user) { if (creditsUnsubscribe) { creditsUnsubscribe(); creditsUnsubscribe = null; } _loadedUid = null; }
+    if (!user) {
+      if (creditsUnsubscribe) { creditsUnsubscribe(); creditsUnsubscribe = null; }
+      _loadedUid = null;
+      // Не оставляем данные предыдущего сеанса в памяти после потери авторизации.
+      credits = []; cards = []; allPaidShown = false;
+    } else {
+      bindLocalSecurityToUid(user.uid);
+    }
     evaluateLaunch();
     if (user) { user.reload().catch(() => {}); db.collection('users').doc(user.uid).set({ email: user.email, displayName: user.displayName, emailVerified: user.emailVerified }, { merge: true }).catch(() => {}); }
   });
@@ -30,7 +37,8 @@ function _initFirebase() {
 
 // ========== КОНСТАНТЫ ==========
 const MONTH_K = 'crt_month_v4', THEME_K = 'crt_theme_v4', AMT_K = 'crt_amounts_v4', FONT_K = 'crt_font_v4';
-const PIN_K = 'crt_pin_v5', PIN_LEN_K = 'crt_pin_len_v4', PIN_SALT = 'mycredits_salt_2025';
+const PIN_K = 'crt_pin_v5', PIN_LEN_K = 'crt_pin_len_v4', PIN_FAIL_K = 'crt_pin_fail_v1', PIN_UID_K = 'crt_security_uid_v1';
+const PIN_HASH_PREFIX = 'pbkdf2-sha256', PIN_HASH_ITERATIONS = 310000, PIN_HASH_BITS = 256;
 const COLLAPSE_K = 'crt_collapse_v1', HAPTIC_K = 'crt_haptic_v1', NOTIF_K = 'crt_notif_v1', NOTIF_DAYS_K = 'crt_notif_days_v1', OVERDUE_K = 'crt_overdue_v1', BIO_K = 'crt_biometric_v1';
 const CATS = { mortgage: { emoji: '🏠', label: 'Ипотека' }, auto: { emoji: '🚗', label: 'Автокредит' }, consumer: { emoji: '💰', label: 'Потребительский' }, card: { emoji: '💳', label: 'Карта' }, other: { emoji: '📄', label: 'Прочее' } };
 
@@ -79,12 +87,25 @@ let allPaidShown = sessionStorage.getItem('all_paid_shown') === '1';
 let lockPanelOpen = false, backPressedOnce = false, _isSaving = false;
 let pinSetBuf = '', pinSetStep = 0, pinSetFirst = '', pinSetLen = 4, pinSetVerifyMode = null;
 let pinLockBuf = '', pinLockLen = 4;
+let pinSetBusy = false, pinLockBusy = false;
 let isLoginMode = true, authResolved = false;
 window.authUser = null;
 let splashTimerDone = false, creditsUnsubscribe = null, _loadedUid = null;
 let monthResetDone = false, settingsSnapshot = null, _bioAutoTried = false;
 let pendingAction = null;
 const ls = { get: k => { try { return localStorage.getItem(k); } catch (e) { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); return true; } catch (e) { return false; } }, rm: k => { try { localStorage.removeItem(k); } catch (e) { } } };
+// PIN и локальная биометрия привязываются к UID Firebase, чтобы защита одного
+// пользователя не применялась к другому аккаунту на общем устройстве.
+function clearLocalSecurityForAccountSwitch() {
+  ls.rm(PIN_K); ls.rm(PIN_LEN_K); ls.rm(PIN_FAIL_K); ls.rm(BIO_K); ls.rm('crt_bio_cred_id');
+  biometricEnabled = false;
+}
+function bindLocalSecurityToUid(uid) {
+  if (!uid) return;
+  const previousUid = ls.get(PIN_UID_K);
+  if (previousUid && previousUid !== uid) clearLocalSecurityForAccountSwitch();
+  ls.set(PIN_UID_K, uid);
+}
 
 // ========== АВТООПРЕДЕЛЕНИЕ БАНКА По НАЗВАНИЮ КРЕДИТА / КАРТЫ ==========
 function detectBankKey(bankField, nameField) {
@@ -907,8 +928,14 @@ function toggleHapticFromSettings() {
 function loadNotif() { const v = ls.get(NOTIF_K); if (v !== null) notifEnabled = v === 'true'; const d = parseInt(ls.get(NOTIF_DAYS_K)); if (d) notifDays = d; const o = ls.get(OVERDUE_K); if (o !== null) overdueEnabled = o === 'true'; }
 function loadBiometric() { const v = ls.get(BIO_K); if (v !== null) biometricEnabled = v === 'true'; }
 async function toggleBiometric() {
-  if (!biometricEnabled) { const available = await isBiometricAvailable(); if (!available) { showToast('Биометрия недоступна на этом устройстве'); return; } const ok = await registerBiometric(); if (ok) { biometricEnabled = true; ls.set(BIO_K, 'true'); showToast('✅ Биометрия включена'); } }
-  else { biometricEnabled = false; ls.rm(BIO_K); ls.rm('crt_bio_cred_id'); showToast('Биометрия отключена'); }
+  if (!biometricEnabled) {
+    if (!ls.get(PIN_K)) { showToast('Сначала установите ПИН-код'); return; }
+    const available = await isBiometricAvailable();
+    if (!available) { showToast('Биометрия недоступна на этом устройстве'); return; }
+    const ok = await registerBiometric();
+    if (ok && ls.set(BIO_K, 'true')) { biometricEnabled = true; showToast('✅ Биометрическая разблокировка включена'); }
+    else { biometricEnabled = false; ls.rm(BIO_K); ls.rm('crt_bio_cred_id'); }
+  } else { biometricEnabled = false; ls.rm(BIO_K); ls.rm('crt_bio_cred_id'); showToast('Биометрия отключена'); }
   updateSettingsUI(); haptic(15);
 }
 function updateSettingsUI() {
@@ -982,7 +1009,7 @@ async function doAuth() {
     try {
       let email = loginOrEmail;
       if (!loginOrEmail.includes('@')) { const resolved = await resolveEmailFromNick(loginOrEmail); if (!resolved) { showToast('Не найден'); btn.disabled = false; btn.textContent = 'Войти'; return; } email = resolved; }
-      if (!sessionStorage.getItem('session_started')) { ls.rm(PIN_K); ls.rm(PIN_LEN_K); ls.rm(BIO_K); ls.rm('crt_bio_cred_id'); biometricEnabled = false; }
+      if (!sessionStorage.getItem('session_started')) { ls.rm(PIN_K); ls.rm(PIN_LEN_K); ls.rm(PIN_FAIL_K); ls.rm(BIO_K); ls.rm('crt_bio_cred_id'); biometricEnabled = false; }
       const userCred = await withTimeout(auth.signInWithEmailAndPassword(email, pass), 20000, 'signin');
       const user = userCred.user;
       db.collection('users').doc(user.uid).set({ email: user.email, displayName: user.displayName, emailVerified: user.emailVerified }, { merge: true }).catch(() => { });
@@ -1040,7 +1067,9 @@ async function doLogout() {
   if (creditsUnsubscribe) { creditsUnsubscribe(); creditsUnsubscribe = null; }
   await auth.signOut(); closeSettings();
   sessionStorage.removeItem('pin_ok'); sessionStorage.removeItem('session_started'); sessionStorage.removeItem('all_paid_shown');
-  monthResetDone = false; credits = []; cards = []; allPaidShown = false;
+  // PIN и биометрия остаются для этого UID; при входе другого UID они будут сброшены.
+  monthResetDone = false; credits = []; cards = []; allPaidShown = false; _loadedUid = null;
+  ['authEmailOrNick','authPassword','authConfirmPassword','authName','editOldPass','editNewPass','editConfirmPass','deleteAccPass'].forEach(id => { const el = document.getElementById(id); if (el) el.value = ''; });
   render(); renderCards(); updateAppBadge();
   document.getElementById('authEmailOrNick').value = ''; document.getElementById('authPassword').value = ''; document.getElementById('authConfirmPassword').value = ''; document.getElementById('authName').value = '';
   isLoginMode = true;
@@ -1148,13 +1177,18 @@ async function doDeleteAccount() {
     // Firestore ограничивает batch 500 операциями. Удаляем документы
     // небольшими порциями; повторный запуск безопасен, если предыдущая
     // попытка завершилась после удаления только части документов.
-    const creditsSnap = await db.collection('credits').where('userId', '==', uid).get();
-    const docs = creditsSnap.docs;
     const DELETE_CHUNK_SIZE = 400;
-    for (let offset = 0; offset < docs.length; offset += DELETE_CHUNK_SIZE) {
-      const batch = db.batch();
-      docs.slice(offset, offset + DELETE_CHUNK_SIZE).forEach(doc => batch.delete(doc.ref));
-      await batch.commit();
+    // Удаляем только документы, принадлежащие подтверждённому UID.
+    // paymentHistory пока не используется интерфейсом, но чистим её на случай
+    // появления записей в облаке от более ранней/будущей версии.
+    for (const collectionName of ['credits', 'paymentHistory']) {
+      const ownedSnap = await db.collection(collectionName).where('userId', '==', uid).get();
+      const docs = ownedSnap.docs;
+      for (let offset = 0; offset < docs.length; offset += DELETE_CHUNK_SIZE) {
+        const batch = db.batch();
+        docs.slice(offset, offset + DELETE_CHUNK_SIZE).forEach(doc => batch.delete(doc.ref));
+        await batch.commit();
+      }
     }
     const cleanupBatch = db.batch();
     if (displayName) {
@@ -1167,7 +1201,7 @@ async function doDeleteAccount() {
     await authUser.delete();
     if (creditsUnsubscribe) { creditsUnsubscribe(); creditsUnsubscribe = null; }
     sessionStorage.removeItem('pin_ok'); sessionStorage.removeItem('session_started'); sessionStorage.removeItem('all_paid_shown');
-    ls.rm(PIN_K); ls.rm(PIN_LEN_K); ls.rm(BIO_K); ls.rm('crt_bio_cred_id');
+    ls.rm(PIN_K); ls.rm(PIN_LEN_K); ls.rm(PIN_FAIL_K); ls.rm(PIN_UID_K); ls.rm(BIO_K); ls.rm('crt_bio_cred_id'); biometricEnabled = false;
     monthResetDone = false; credits = []; cards = []; window.authUser = null; allPaidShown = false;
     closeDeleteAccount(); document.getElementById('app').classList.remove('visible'); document.getElementById('authScreen').style.display = 'flex';
     showToast('Аккаунт удалён');
@@ -1175,11 +1209,66 @@ async function doDeleteAccount() {
 }
 
 // ========== ПИН + БИОМЕТРИЯ ==========
-async function hashPin(pin) { const encoder = new TextEncoder(); const data = encoder.encode(pin + PIN_SALT); const hashBuffer = await crypto.subtle.digest('SHA-256', data); const hashArray = Array.from(new Uint8Array(hashBuffer)); return hashArray.map(b => b.toString(16).padStart(2, '0')).join(''); }
+function bytesToBase64(bytes) { let binary = ''; for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]); return btoa(binary); }
+function base64ToBytes(value) { const binary = atob(value); const out = new Uint8Array(binary.length); for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i); return out; }
+function bytesToHex(bytes) { return Array.from(bytes, b => b.toString(16).padStart(2, '0')).join(''); }
+function constantTimeTextEqual(a, b) { if (typeof a !== 'string' || typeof b !== 'string' || a.length !== b.length) return false; let diff = 0; for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i); return diff === 0; }
+async function legacyHashPin(pin) {
+  const data = new TextEncoder().encode(pin + 'mycredits_salt_2025');
+  return bytesToHex(new Uint8Array(await crypto.subtle.digest('SHA-256', data)));
+}
+async function hashPin(pin) {
+  if (!window.crypto || !crypto.subtle) throw new Error('Защищённое хранилище PIN недоступно в этом браузере');
+  const salt = new Uint8Array(16); crypto.getRandomValues(salt);
+  const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(pin), 'PBKDF2', false, ['deriveBits']);
+  const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', salt, iterations: PIN_HASH_ITERATIONS, hash: 'SHA-256' }, key, PIN_HASH_BITS);
+  return [PIN_HASH_PREFIX, PIN_HASH_ITERATIONS, bytesToBase64(salt), bytesToBase64(new Uint8Array(bits))].join('$');
+}
+async function verifyPinAndMigrate(pin) {
+  const stored = ls.get(PIN_K);
+  if (!stored) return { ok: false, migrated: false };
+  if (stored.startsWith(PIN_HASH_PREFIX + '$')) {
+    try {
+      const parts = stored.split('$');
+      if (parts.length !== 4 || parts[0] !== PIN_HASH_PREFIX) return { ok: false, migrated: false };
+      const iterations = Number(parts[1]);
+      // Не принимаем повреждённые/чрезмерные параметры из локального хранилища.
+      if (!Number.isInteger(iterations) || iterations < 100000 || iterations > 1000000) return { ok: false, migrated: false };
+      const salt = base64ToBytes(parts[2]), expected = base64ToBytes(parts[3]);
+      if (salt.length !== 16 || expected.length !== 32) return { ok: false, migrated: false };
+      const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(pin), 'PBKDF2', false, ['deriveBits']);
+      const bits = new Uint8Array(await crypto.subtle.deriveBits({ name: 'PBKDF2', salt, iterations, hash: 'SHA-256' }, key, 256));
+      let diff = 0; for (let i = 0; i < expected.length; i++) diff |= expected[i] ^ bits[i];
+      return { ok: diff === 0, migrated: false };
+    } catch (e) { console.warn('PIN verification error:', e); return { ok: false, migrated: false }; }
+  }
+  // Старый формат 1.4.6: SHA-256(pin + фиксированная соль). Мигрируем
+  // только после совпадения старого PIN, без запроса нового кода.
+  if (/^[a-f0-9]{64}$/i.test(stored)) {
+    const oldHash = await legacyHashPin(pin);
+    if (!constantTimeTextEqual(oldHash, stored.toLowerCase())) return { ok: false, migrated: false };
+    try { const upgraded = await hashPin(pin); const saved = ls.set(PIN_K, upgraded); return { ok: true, migrated: saved }; }
+    catch (e) { console.warn('PIN migration deferred:', e); return { ok: true, migrated: false }; }
+  }
+  return { ok: false, migrated: false };
+}
+function readPinThrottle() {
+  try { const v = JSON.parse(ls.get(PIN_FAIL_K) || '{}'); return { attempts: Math.max(0, Number(v.attempts) || 0), lockedUntil: Math.max(0, Number(v.lockedUntil) || 0) }; }
+  catch (e) { return { attempts: 0, lockedUntil: 0 }; }
+}
+function pinWaitMs() { const t = readPinThrottle(); return Math.max(0, t.lockedUntil - Date.now()); }
+function pinWaitText(ms) { return 'Подождите ' + Math.max(1, Math.ceil(ms / 1000)) + ' сек.'; }
+function registerPinFailure() {
+  const t = readPinThrottle(); t.attempts++;
+  if (t.attempts >= 5) { const seconds = Math.min(300, 30 * Math.pow(2, Math.min(t.attempts - 5, 4))); t.lockedUntil = Date.now() + seconds * 1000; }
+  ls.set(PIN_FAIL_K, JSON.stringify(t)); return Math.max(0, t.lockedUntil - Date.now());
+}
+function resetPinFailures() { ls.rm(PIN_FAIL_K); }
 function buildPinDots(cId, count, pfx) { const el = document.getElementById(cId); el.innerHTML = ''; for (let i = 0; i < count; i++) { const d = document.createElement('div'); d.className = 'pin-dot'; d.id = pfx + i; el.appendChild(d); } }
 function fillPinDots(cId, pfx, filled, count) { for (let i = 0; i < count; i++) { const d = document.getElementById(pfx + i); if (d) { d.classList.toggle('filled', i < filled); d.classList.remove('error'); } } }
 function shakePinDots(cId, pfx, count) { for (let i = 0; i < count; i++) { const d = document.getElementById(pfx + i); if (d) d.classList.add('error'); } const el = document.getElementById(cId); el.classList.add('shake'); setTimeout(() => el.classList.remove('shake'), 400); }
 function unlockSuccess() {
+  resetPinFailures();
   sessionStorage.setItem('pin_ok', '1'); sessionStorage.setItem('session_started', '1');
   document.getElementById('pinLockOverlay').classList.remove('active');
   document.getElementById('app').classList.add('visible');
@@ -1188,31 +1277,48 @@ function unlockSuccess() {
 }
 function selectPinLen(n) { pinSetLen = n; document.querySelectorAll('.pin-len-btn').forEach(b => b.classList.toggle('active', parseInt(b.textContent) === n)); pinSetBuf = ''; buildPinDots('pinSetDots', n, 'sd'); fillPinDots('pinSetDots', 'sd', 0, n); }
 async function pinSetKey(v) {
-  if (pinSetBuf.length >= pinSetLen) return;
+  if (pinSetBusy || pinSetBuf.length >= pinSetLen) return;
+  if (pinSetStep === 2 && pinWaitMs() > 0) { document.getElementById('pinSetSub').textContent = pinWaitText(pinWaitMs()); return; }
   pinSetBuf += v; haptic(8); fillPinDots('pinSetDots', 'sd', pinSetBuf.length, pinSetLen);
   if (pinSetBuf.length === pinSetLen) {
+    pinSetBusy = true;
     setTimeout(async () => {
-      if (pinSetStep === 2) {
-        const hashed = await hashPin(pinSetBuf);
-        if (hashed === ls.get(PIN_K)) {
-          if (pinSetVerifyMode === 'remove') { document.getElementById('pinSetOverlay').classList.remove('active'); _removeLock(); }
-          else { pinSetBuf = ''; pinSetStep = 0; pinSetVerifyMode = null; document.getElementById('pinSetTitle').textContent = 'Создайте новый ПИН-код'; document.getElementById('pinSetSub').textContent = 'Выберите длину и введите цифры'; document.getElementById('pinLenRow').style.display = ''; pinSetLen = 4; selectPinLen(4); }
-        } else { document.getElementById('pinSetSub').textContent = 'Неверный ПИН-код'; shakePinDots('pinSetDots', 'sd', pinSetLen); haptic([60, 40, 60, 40, 60]); pinSetBuf = ''; setTimeout(() => fillPinDots('pinSetDots', 'sd', 0, pinSetLen), 400); }
-      } else if (pinSetStep === 0) { pinSetFirst = pinSetBuf; pinSetBuf = ''; pinSetStep = 1; document.getElementById('pinLenRow').style.display = 'none'; document.getElementById('pinSetTitle').textContent = 'Повторите ПИН-код'; document.getElementById('pinSetSub').textContent = `Введите ${pinSetLen} цифр ещё раз`; fillPinDots('pinSetDots', 'sd', 0, pinSetLen); }
-      else {
-        if (pinSetBuf === pinSetFirst) { const hashed = await hashPin(pinSetBuf); ls.set(PIN_K, hashed); ls.set(PIN_LEN_K, String(pinSetLen)); document.getElementById('pinSetOverlay').classList.remove('active'); updateSettingsUI(); showToast('ПИН-код установлен'); haptic([40, 60, 40]); lockPanelOpen = false; document.getElementById('lockButtons').style.display = 'none'; document.getElementById('lockStatusRow').classList.remove('open'); }
-        else { document.getElementById('pinSetSub').textContent = 'Коды не совпадают'; shakePinDots('pinSetDots', 'sd', pinSetLen); haptic([60, 40, 60, 40, 60]); pinSetBuf = ''; pinSetStep = 0; pinSetFirst = ''; document.getElementById('pinLenRow').style.display = ''; buildPinDots('pinSetDots', pinSetLen, 'sd'); setTimeout(() => fillPinDots('pinSetDots', 'sd', 0, pinSetLen), 400); }
-      }
+      try {
+        const entered = pinSetBuf;
+        if (pinSetStep === 2) {
+          const result = await verifyPinAndMigrate(entered);
+          if (result.ok) {
+            resetPinFailures();
+            if (pinSetVerifyMode === 'remove') { document.getElementById('pinSetOverlay').classList.remove('active'); _removeLock(); }
+            else { pinSetBuf = ''; pinSetStep = 0; pinSetVerifyMode = null; document.getElementById('pinSetTitle').textContent = 'Создайте новый ПИН-код'; document.getElementById('pinSetSub').textContent = 'Выберите длину и введите цифры'; document.getElementById('pinLenRow').style.display = ''; pinSetLen = 4; selectPinLen(4); }
+          } else {
+            const wait = registerPinFailure(); document.getElementById('pinSetSub').textContent = wait > 0 ? pinWaitText(wait) : 'Неверный ПИН-код';
+            shakePinDots('pinSetDots', 'sd', pinSetLen); haptic([60, 40, 60, 40, 60]); pinSetBuf = ''; setTimeout(() => fillPinDots('pinSetDots', 'sd', 0, pinSetLen), 400);
+          }
+        } else if (pinSetStep === 0) {
+          pinSetFirst = entered; pinSetBuf = ''; pinSetStep = 1; document.getElementById('pinLenRow').style.display = 'none'; document.getElementById('pinSetTitle').textContent = 'Повторите ПИН-код'; document.getElementById('pinSetSub').textContent = `Введите ${pinSetLen} цифр ещё раз`; fillPinDots('pinSetDots', 'sd', 0, pinSetLen);
+        } else {
+          if (entered === pinSetFirst) {
+            const encoded = await hashPin(entered);
+            if (!ls.set(PIN_K, encoded)) { document.getElementById('pinSetSub').textContent = 'Не удалось сохранить PIN. Проверьте память браузера'; pinSetBuf = ''; pinSetStep = 0; pinSetFirst = ''; return; }
+            ls.set(PIN_LEN_K, String(pinSetLen)); resetPinFailures();
+            document.getElementById('pinSetOverlay').classList.remove('active'); updateSettingsUI(); showToast('ПИН-код установлен'); haptic([40, 60, 40]); lockPanelOpen = false; document.getElementById('lockButtons').style.display = 'none'; document.getElementById('lockStatusRow').classList.remove('open');
+          } else {
+            document.getElementById('pinSetSub').textContent = 'Коды не совпадают'; shakePinDots('pinSetDots', 'sd', pinSetLen); haptic([60, 40, 60, 40, 60]); pinSetBuf = ''; pinSetStep = 0; pinSetFirst = ''; document.getElementById('pinLenRow').style.display = ''; buildPinDots('pinSetDots', pinSetLen, 'sd'); setTimeout(() => fillPinDots('pinSetDots', 'sd', 0, pinSetLen), 400);
+          }
+        }
+      } catch (e) { console.error('PIN setup error:', e); showToast('Не удалось обработать ПИН-код'); pinSetBuf = ''; }
+      finally { pinSetBusy = false; }
     }, 100);
   }
 }
-function pinSetDel() { pinSetBuf = pinSetBuf.slice(0, -1); fillPinDots('pinSetDots', 'sd', pinSetBuf.length, pinSetLen); }
+function pinSetDel() { if (pinSetBusy) return; pinSetBuf = pinSetBuf.slice(0, -1); fillPinDots('pinSetDots', 'sd', pinSetBuf.length, pinSetLen); }
 function openNewPin() { pinSetBuf = ''; pinSetStep = 0; pinSetFirst = ''; pinSetLen = 4; pinSetVerifyMode = null; document.getElementById('pinSetTitle').textContent = 'Создайте ПИН-код'; document.getElementById('pinSetSub').textContent = 'Выберите длину и введите цифры'; document.getElementById('pinLenRow').style.display = ''; buildPinDots('pinSetDots', pinSetLen, 'sd'); document.getElementById('pinSetOverlay').classList.add('active'); }
-function openPinVerify(title, sub) { pinSetBuf = ''; pinSetStep = 2; const len = parseInt(ls.get(PIN_LEN_K)) || 4; pinSetLen = len; document.getElementById('pinSetTitle').textContent = title; document.getElementById('pinSetSub').textContent = sub; document.getElementById('pinLenRow').style.display = 'none'; buildPinDots('pinSetDots', len, 'sd'); document.getElementById('pinSetOverlay').classList.add('active'); }
-function cancelPinSet() { document.getElementById('pinSetOverlay').classList.remove('active'); pinSetBuf = ''; pinSetStep = 0; pinSetVerifyMode = null; }
+function openPinVerify(title, sub) { pinSetBuf = ''; pinSetStep = 2; const len = parseInt(ls.get(PIN_LEN_K)) || 4; pinSetLen = len; document.getElementById('pinSetTitle').textContent = title; document.getElementById('pinSetSub').textContent = pinWaitMs() > 0 ? pinWaitText(pinWaitMs()) : sub; document.getElementById('pinLenRow').style.display = 'none'; buildPinDots('pinSetDots', len, 'sd'); document.getElementById('pinSetOverlay').classList.add('active'); }
+function cancelPinSet() { document.getElementById('pinSetOverlay').classList.remove('active'); pinSetBuf = ''; pinSetStep = 0; pinSetVerifyMode = null; pinSetBusy = false; }
 function openPinLock() {
   pinLockLen = parseInt(ls.get(PIN_LEN_K)) || 4; pinLockBuf = '';
-  document.getElementById('pinLockSub').textContent = 'Для входа в приложение';
+  document.getElementById('pinLockSub').textContent = pinWaitMs() > 0 ? pinWaitText(pinWaitMs()) : 'Для входа в приложение';
   buildPinDots('pinLockDots', pinLockLen, 'ld'); fillPinDots('pinLockDots', 'ld', 0, pinLockLen);
   document.getElementById('pinLockOverlay').classList.add('active');
   checkShowBiometricLogin();
@@ -1221,36 +1327,70 @@ function openPinLock() {
 }
 async function tryBiometricUnlock() { if (!(biometricEnabled && ls.get('crt_bio_cred_id'))) return; if (!(await isBiometricAvailable())) return; const ok = await verifyBiometric(); if (ok) unlockSuccess(); }
 async function pinLockKey(v) {
-  if (pinLockBuf.length >= pinLockLen) return;
+  if (pinLockBusy || pinLockBuf.length >= pinLockLen) return;
+  const remaining = pinWaitMs();
+  if (remaining > 0) { document.getElementById('pinLockSub').textContent = pinWaitText(remaining); return; }
   pinLockBuf += v; haptic(8); fillPinDots('pinLockDots', 'ld', pinLockBuf.length, pinLockLen);
   if (pinLockBuf.length === pinLockLen) {
+    pinLockBusy = true;
     setTimeout(async () => {
-      const hashed = await hashPin(pinLockBuf);
-      if (hashed === ls.get(PIN_K)) unlockSuccess();
-      else { document.getElementById('pinLockSub').textContent = 'Неверный ПИН-код'; shakePinDots('pinLockDots', 'ld', pinLockLen); haptic([60, 40, 60, 40, 60]); pinLockBuf = ''; setTimeout(() => { document.getElementById('pinLockSub').textContent = 'Для входа в приложение'; fillPinDots('pinLockDots', 'ld', 0, pinLockLen); }, 500); }
+      const entered = pinLockBuf; pinLockBuf = '';
+      try {
+        const result = await verifyPinAndMigrate(entered);
+        if (result.ok) unlockSuccess();
+        else {
+          const wait = registerPinFailure();
+          document.getElementById('pinLockSub').textContent = wait > 0 ? pinWaitText(wait) : 'Неверный ПИН-код';
+          shakePinDots('pinLockDots', 'ld', pinLockLen); haptic([60, 40, 60, 40, 60]);
+          setTimeout(() => { if (document.getElementById('pinLockOverlay').classList.contains('active')) { const ms = pinWaitMs(); document.getElementById('pinLockSub').textContent = ms > 0 ? pinWaitText(ms) : 'Для входа в приложение'; fillPinDots('pinLockDots', 'ld', 0, pinLockLen); } }, 500);
+        }
+      } catch (e) { console.error('PIN unlock error:', e); document.getElementById('pinLockSub').textContent = 'Ошибка проверки. Попробуйте ещё раз'; fillPinDots('pinLockDots', 'ld', 0, pinLockLen); }
+      finally { pinLockBusy = false; }
     }, 100);
   }
 }
-function pinLockDel() { pinLockBuf = pinLockBuf.slice(0, -1); fillPinDots('pinLockDots', 'ld', pinLockBuf.length, pinLockLen); }
+function pinLockDel() { if (pinLockBusy || pinWaitMs() > 0) return; pinLockBuf = pinLockBuf.slice(0, -1); fillPinDots('pinLockDots', 'ld', pinLockBuf.length, pinLockLen); }
 function startSetPin() { const s = ls.get(PIN_K); if (s) { pinSetVerifyMode = 'change'; openPinVerify('Введите текущий ПИН', 'Для смены защиты'); } else openNewPin(); }
 function doRemoveLock() { const s = ls.get(PIN_K); if (s) { pinSetVerifyMode = 'remove'; openPinVerify('Подтвердите удаление', 'Введите текущий ПИН-код'); } else _removeLock(); }
-function _removeLock() { ls.rm(PIN_K); ls.rm(PIN_LEN_K); ls.rm(BIO_K); ls.rm('crt_bio_cred_id'); biometricEnabled = false; lockPanelOpen = false; document.getElementById('lockButtons').style.display = 'none'; document.getElementById('lockStatusRow').classList.remove('open'); updateSettingsUI(); showToast('Защита снята'); }
+function _removeLock() { ls.rm(PIN_K); ls.rm(PIN_LEN_K); ls.rm(PIN_FAIL_K); ls.rm(BIO_K); ls.rm('crt_bio_cred_id'); biometricEnabled = false; lockPanelOpen = false; document.getElementById('lockButtons').style.display = 'none'; document.getElementById('lockStatusRow').classList.remove('open'); updateSettingsUI(); showToast('Защита снята'); }
 function toggleLockPanel() { lockPanelOpen = !lockPanelOpen; document.getElementById('lockButtons').style.display = lockPanelOpen ? '' : 'none'; document.getElementById('lockStatusRow').classList.toggle('open', lockPanelOpen); haptic(10); }
 
 // ========== БИОМЕТРИЯ ==========
-async function isBiometricAvailable() { if (!window.PublicKeyCredential) return false; try { return await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable(); } catch (e) { return false; } }
+async function isBiometricAvailable() {
+  if (!window.isSecureContext || !window.PublicKeyCredential || !navigator.credentials) return false;
+  try { return await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable(); }
+  catch (e) { return false; }
+}
+// Это локальная разблокировка на данном устройстве, а не замена Firebase-входу.
+// Серверной проверки WebAuthn assertion в текущей архитектуре нет.
 async function registerBiometric() {
+  if (!authUser || !ls.get(PIN_K)) { showToast('Сначала установите ПИН-код'); return false; }
   try {
     const challenge = new Uint8Array(32); crypto.getRandomValues(challenge);
     const userId = new Uint8Array(16); crypto.getRandomValues(userId);
-    const credential = await navigator.credentials.create({ publicKey: { challenge, rp: { name: 'Мои Кредиты' }, user: { id: userId, name: authUser ? authUser.email : 'user', displayName: authUser ? (authUser.displayName || authUser.email) : 'User' }, pubKeyCredParams: [{ alg: -7, type: 'public-key' }, { alg: -257, type: 'public-key' }], authenticatorSelection: { userVerification: 'preferred' }, timeout: 60000 } });
-    if (credential) { ls.set('crt_bio_cred_id', btoa(String.fromCharCode(...new Uint8Array(credential.rawId)))); return true; }
-    return false;
-  } catch (e) { showToast('Не удалось зарегистрировать биометрию'); return false; }
+    const credential = await navigator.credentials.create({ publicKey: {
+      challenge, rp: { name: 'Мои Кредиты' },
+      user: { id: userId, name: authUser.email || authUser.uid, displayName: authUser.displayName || authUser.email || 'Пользователь' },
+      pubKeyCredParams: [{ alg: -7, type: 'public-key' }, { alg: -257, type: 'public-key' }],
+      authenticatorSelection: { authenticatorAttachment: 'platform', residentKey: 'discouraged', userVerification: 'required' },
+      attestation: 'none', timeout: 60000
+    } });
+    if (!credential) return false;
+    const saved = ls.set('crt_bio_cred_id', bytesToBase64(new Uint8Array(credential.rawId)));
+    if (!saved) { showToast('Не удалось сохранить настройку биометрии'); return false; }
+    return true;
+  } catch (e) { console.warn('Biometric registration:', e); showToast('Не удалось зарегистрировать биометрию'); return false; }
 }
 async function verifyBiometric() {
-  const credId = ls.get('crt_bio_cred_id'); if (!credId) return false;
-  try { const rawId = Uint8Array.from(atob(credId), c => c.charCodeAt(0)); const challenge = new Uint8Array(32); crypto.getRandomValues(challenge); await navigator.credentials.get({ publicKey: { challenge, allowCredentials: [{ id: rawId, type: 'public-key' }], userVerification: 'preferred', timeout: 60000 } }); return true; } catch (e) { return false; }
+  const credId = ls.get('crt_bio_cred_id'); if (!credId || !biometricEnabled) return false;
+  try {
+    const rawId = base64ToBytes(credId); const challenge = new Uint8Array(32); crypto.getRandomValues(challenge);
+    const assertion = await navigator.credentials.get({ publicKey: {
+      challenge, allowCredentials: [{ id: rawId, type: 'public-key' }],
+      userVerification: 'required', timeout: 60000
+    } });
+    return !!(assertion && assertion.response && assertion.rawId);
+  } catch (e) { return false; }
 }
 async function doBiometricLogin() {
   const btn = document.getElementById('biometricLoginBtn'); btn.disabled = true;

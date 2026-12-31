@@ -739,7 +739,7 @@ if (auth) auth.style.display = 'flex';
 </div>
 <div class="lock-buttons" id="lockButtons" style="display:none">
 <button class="lock-btn lock-btn-set" onclick="startSetPin()">🔢 ПИН-код</button>
-<button class="lock-btn" id="biometricBtn" onclick="toggleBiometric()" style="display:none">🔐 Биометрия</button>
+<button class="lock-btn" id="biometricBtn" onclick="toggleBiometric()" style="display:none">🔐 Биометрическая разблокировка</button>
 <button class="lock-btn lock-btn-remove" id="removeLockBtn" onclick="doRemoveLock()" style="display:none">🗑 Убрать защиту</button>
 </div>
 </div>
@@ -771,7 +771,7 @@ if (auth) auth.style.display = 'flex';
 <div class="pin-pad" id="pinSetPad"><button class="pin-key" data-v="1">1</button><button class="pin-key" data-v="2">2</button><button class="pin-key" data-v="3">3</button><button class="pin-key" data-v="4">4</button><button class="pin-key" data-v="5">5</button><button class="pin-key" data-v="6">6</button><button class="pin-key" data-v="7">7</button><button class="pin-key" data-v="8">8</button><button class="pin-key" data-v="9">9</button><button class="pin-key empty"></button><button class="pin-key" data-v="0">0</button><button class="pin-key del" id="pinSetDel">⌫</button></div>
 </div>
 <div class="pin-overlay" id="pinLockOverlay">
-<div class="pin-top"><div class="pin-lock-icon">🔐</div><div class="pin-title">Введите ПИН-код</div><div class="pin-sub" id="pinLockSub">Для входа в приложение</div><div class="pin-dots" id="pinLockDots"></div><button class="biometric-btn" id="biometricLoginBtn" style="display:none;width:auto;padding:10px 20px;margin-top:10px" onclick="doBiometricLogin()">🔐 Face ID / отпечаток</button></div>
+<div class="pin-top"><div class="pin-lock-icon">🔐</div><div class="pin-title">Введите ПИН-код</div><div class="pin-sub" id="pinLockSub">Для входа в приложение</div><div class="pin-dots" id="pinLockDots"></div><button class="biometric-btn" id="biometricLoginBtn" style="display:none;width:auto;padding:10px 20px;margin-top:10px" onclick="doBiometricLogin()">🔐 Разблокировать биометрией</button></div>
 <div class="pin-pad" id="pinLockPad"><button class="pin-key" data-v="1">1</button><button class="pin-key" data-v="2">2</button><button class="pin-key" data-v="3">3</button><button class="pin-key" data-v="4">4</button><button class="pin-key" data-v="5">5</button><button class="pin-key" data-v="6">6</button><button class="pin-key" data-v="7">7</button><button class="pin-key" data-v="8">8</button><button class="pin-key" data-v="9">9</button><button class="pin-key empty"></button><button class="pin-key" data-v="0">0</button><button class="pin-key del" id="pinLockDel">⌫</button></div>
 </div>
 <div class="delete-account-overlay" id="deleteAccountOverlay" onclick="if(event.target===this)closeDeleteAccount()">
