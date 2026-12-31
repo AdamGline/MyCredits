@@ -1,10 +1,13 @@
+// Индикатор ожидания восстановления сохранённой Firebase-сессии.
+function showStartupLoader() { const el = document.getElementById('globalLoader'); if (el) el.style.display = 'flex'; }
+function hideStartupLoader() { const el = document.getElementById('globalLoader'); if (el) el.style.display = 'none'; }
+
 // ========== FIREBASE ==========
 let auth, db;
-let authResolveTimer = null;
 function _initFirebase() {
   if (window._fbAppInited) return;
   window._fbAppInited = true;
-  if (typeof firebase === 'undefined') { authResolved = true; window.authUser = null; splashTimerDone = true; evaluateLaunch(); return; }
+  if (typeof firebase === 'undefined') { authResolved = true; window.authUser = null; splashTimerDone = true; hideStartupLoader(); evaluateLaunch(); return; }
   const firebaseConfig = {
     apiKey: "AIzaSyB15_LES6x8ZO6FvfkZ-uLdn6ytKO6ZTaM",
     authDomain: "my-credits-804ab.firebaseapp.com",
@@ -17,11 +20,13 @@ function _initFirebase() {
     if (!firebase.apps.length) firebase.initializeApp(firebaseConfig);
     auth = firebase.auth(); db = firebase.firestore();
     db.enablePersistence({ synchronizeTabs: true }).catch(function (err) { console.log('Offline mode error:', err); });
-  } catch (e) { authResolved = true; window.authUser = null; splashTimerDone = true; evaluateLaunch(); return; }
-  authResolveTimer = setTimeout(() => { if (!authResolved) { authResolved = true; window.authUser = null; splashTimerDone = true; evaluateLaunch(); } }, 5000);
+  } catch (e) { authResolved = true; window.authUser = null; splashTimerDone = true; hideStartupLoader(); evaluateLaunch(); return; }
+  // Не показываем форму входа по таймеру: Firebase должен сначала завершить
+  // восстановление сохранённой сессии. Иначе экран авторизации мигает поверх профиля.
+  if (sessionStorage.getItem('session_started') === '1') showStartupLoader();
   auth.onAuthStateChanged(user => {
-    clearTimeout(authResolveTimer);
     window.authUser = user || null; authResolved = true; splashTimerDone = true;
+    hideStartupLoader();
     if (!user) {
       if (creditsUnsubscribe) { creditsUnsubscribe(); creditsUnsubscribe = null; }
       _loadedUid = null;
@@ -1463,7 +1468,9 @@ document.addEventListener('DOMContentLoaded', () => {
   }
   bindPad('pinSetPad', pinSetKey, 'pinSetDel', pinSetDel);
   bindPad('pinLockPad', pinLockKey, 'pinLockDel', pinLockDel);
-  setTimeout(() => { if (!splashTimerDone) { splashTimerDone = true; if (!authResolved) { document.getElementById('splash').classList.add('hidden'); document.getElementById('app').classList.remove('visible'); document.getElementById('authScreen').style.display = 'flex'; } else evaluateLaunch(); } }, 1500);
+  // Минимальная длительность заставки; экран входа показываем только после
+  // фактического первого ответа onAuthStateChanged.
+  setTimeout(() => { splashTimerDone = true; evaluateLaunch(); }, 900);
   _initFirebase();
 });
 window.onerror = function (msg) { console.log('Ошибка: ' + msg); return false; };

@@ -386,20 +386,6 @@ input:focus, select:focus { border-color: var(--accent-dark); }
 (function(){var s=document.getElementById('splash');if(!s)return;var im=s.querySelector('.splash-logo');if(im&&im.complete&&im.naturalWidth)im.classList.add('ready');
 setTimeout(function(){s.classList.add('tinted');var c=getComputedStyle(document.documentElement).getPropertyValue('--accent').trim();var m=document.getElementById('metaTheme');if(m&&c)m.setAttribute('content',c);},450);})();
 </script>
-<script>
-setTimeout(function() {
-var splash = document.getElementById('splash');
-if (splash && !splash.classList.contains('hidden')) {
-splash.classList.add('hidden');
-if (!window.authUser) {
-var app = document.getElementById('app');
-var auth = document.getElementById('authScreen');
-if (app) app.classList.remove('visible');
-if (auth) auth.style.display = 'flex';
-}
-}
-}, 4000);
-</script>
 <div class="global-loader" id="globalLoader" style="display: none;"><div class="loader-spinner"></div><div>Загрузка данных...</div></div>
 <div class="auth-screen" id="authScreen">
 <div class="auth-logo-area">
