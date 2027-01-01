@@ -203,7 +203,6 @@ function testVibro() {
 }
 
 // ========== ТАЙМАУТЫ / АНТИ-ОФЛАЙН ==========
-function withTimeout(p, ms, code) { return Promise.race([p, new Promise((_, rej) => setTimeout(() => { const e = new Error('timeout'); e.code = code || 'timeout'; rej(e); }, ms))]); }
 let _netDisabled = false;
 function guardNetwork(err) {
   if (err && err.code === 'unavailable' && db && !_netDisabled) {
@@ -296,8 +295,16 @@ function loadCredits() {
       checkUpcomingNotifications(false, 120000);
     }, e => { showGlobalLoader(false); guardNetwork(e); });
 }
-async function deleteCredit(id) { if (!db) return; await withTimeout(db.collection('credits').doc(id).delete(), 8000).catch(() => { }); }
-async function updateCreditField(id, data) { if (!db) return; await withTimeout(db.collection('credits').doc(id).update(data), 8000).catch(() => { }); }
+async function deleteCredit(id) {
+  if (!db || !authUser) { showToast('Нет подключения к базе данных'); return false; }
+  try { await db.collection('credits').doc(id).delete(); return true; }
+  catch (e) { console.error('deleteCredit:', e); guardNetwork(e); showToast('Не удалось удалить запись. Проверьте соединение и повторите попытку'); return false; }
+}
+async function updateCreditField(id, data) {
+  if (!db || !authUser) { showToast('Нет подключения к базе данных'); return false; }
+  try { await db.collection('credits').doc(id).update(data); return true; }
+  catch (e) { console.error('updateCreditField:', e); guardNetwork(e); showToast('Не удалось сохранить изменения. Проверьте соединение'); return false; }
+}
 let _resetRunning = false;
 async function checkMonthReset() {
   if (!authUser || !db || _resetRunning) return;
@@ -311,7 +318,7 @@ async function checkMonthReset() {
       if (prev >= cur) continue;
       const updates = { lastResetMonth: currentKey };
       if (prev >= 0) { updates.paid = false; updates.partial = 0; updatedCount++; }
-      await updateCreditField(c.id, updates);
+      if (!await updateCreditField(c.id, updates)) throw new Error('MONTH_RESET_WRITE_FAILED');
     }
     for (const c of cards.slice()) {
       const currentKey = getPeriodKeyForToday(getResetDayFor(c, true));
@@ -319,10 +326,13 @@ async function checkMonthReset() {
       if (prev >= cur) continue;
       const updates = { lastResetMonth: currentKey };
       if (prev >= 0) { updates.donePayments = 0; updates.paid = false; updatedCount++; }
-      await updateCreditField(c.id, updates);
+      if (!await updateCreditField(c.id, updates)) throw new Error('MONTH_RESET_WRITE_FAILED');
     }
     if (updatedCount > 0) { const m = document.getElementById('resetMsg'); m.style.display = 'block'; setTimeout(() => m.style.display = 'none', 5000); }
     ls.set(MONTH_K, `${new Date().getMonth()}-${new Date().getFullYear()}`);
+  } catch (e) {
+    console.error('checkMonthReset:', e);
+    // Не отмечаем месяц обработанным: при следующей загрузке можно повторить.
   } finally { _resetRunning = false; }
 }
 
@@ -520,8 +530,7 @@ ${c.paid ? '<span class="credit-paid-badge">Оплачено</span>' : (partial 
     e.stopPropagation();
     if (!c.completed) {
       const newPaid = !c.paid; haptic(20);
-      await updateCreditField(c.id, { paid: newPaid, partial: newPaid ? c.amount : 0 });
-      haptic([30, 50, 30]);
+      if (await updateCreditField(c.id, { paid: newPaid, partial: newPaid ? c.amount : 0 })) haptic([30, 50, 30]);
     }
   });
   wrap.appendChild(item);
@@ -579,8 +588,12 @@ function attachSwipeHandlers() {
         if (acted) haptic(20);
       } else if (direction === 'left' && currentX < -80) {
         if (confirm('Удалить этот элемент?')) {
-          await db.collection('credits').doc(creditId).delete().catch(() => { });
-          haptic([15, 30, 15]); showToast('Удалено'); acted = true;
+          const deleted = await deleteCredit(creditId);
+          if (deleted) {
+            haptic([15, 30, 15]);
+            showToast('Удалено');
+            acted = true;
+          }
         }
       }
       if (acted) { item.dataset.suppressClick = '1'; setTimeout(() => { delete item.dataset.suppressClick; }, 500); }
@@ -610,7 +623,7 @@ function openAction(id) {
 function addQuickAmount(a) { const i = document.getElementById('partialInput'); i.value = (parseFloat(i.value) || 0) + a; }
 async function resetPartial() {
   const c = credits.find(x => x.id === selectedCreditId);
-  if (c && !c.paid && !c.completed) { await updateCreditField(c.id, { partial: 0 }); closeAction(); showToast('Частичная оплата сброшена'); haptic(15); }
+  if (c && !c.paid && !c.completed && await updateCreditField(c.id, { partial: 0 })) { closeAction(); showToast('Частичная оплата сброшена'); haptic(15); }
 }
 function closeAction() { document.getElementById('actionOverlay').classList.remove('active'); }
 async function savePartial() {
@@ -619,8 +632,7 @@ async function savePartial() {
   if (!inp || inp <= 0) { showToast('Введите сумму'); return; }
   haptic(20);
   const newPartial = Math.min(c.amount, (c.partial || 0) + inp); const newPaid = newPartial >= c.amount;
-  await updateCreditField(c.id, { partial: newPartial, paid: newPaid });
-  closeAction(); haptic([30, 50, 30]);
+  if (await updateCreditField(c.id, { partial: newPartial, paid: newPaid })) { closeAction(); haptic([30, 50, 30]); }
 }
 function openEditCredit(c) {
   editMode = true; editId = c.id;
@@ -644,7 +656,7 @@ function openEditCredit(c) {
 function openEdit() { const c = credits.find(x => x.id === selectedCreditId); if (!c) return; closeAction(); openEditCredit(c); }
 function showDeleteConfirm() { closeAction(); setTimeout(() => document.getElementById('deleteOverlay').classList.add('active'), 100); }
 function closeDelete() { document.getElementById('deleteOverlay').classList.remove('active'); }
-async function doDelete() { if (selectedCreditId) { await deleteCredit(selectedCreditId); showToast('Удалено'); haptic(15); } closeDelete(); selectedCreditId = null; }
+async function doDelete() { if (selectedCreditId) { const ok = await deleteCredit(selectedCreditId); if (ok) { showToast('Удалено'); haptic(15); closeDelete(); selectedCreditId = null; } } else closeDelete(); }
 
 // ========== ФОРМА ==========
 function toggleForm() {
@@ -683,8 +695,8 @@ async function handleSave() {
   try {
     const currentMonthKey = getPeriodKeyForToday(1);
     const creditData = { name, bank, amount, day, category: saveCat, endDate, resetDay: null, note: note || null };
-    if (isEdit && saveId) { creditData.userId = authUser.uid; await withTimeout(db.collection('credits').doc(saveId).update(creditData), 10000); showToast('Кредит обновлён'); }
-    else { creditData.paid = false; creditData.completed = false; creditData.partial = 0; creditData.lastResetMonth = currentMonthKey; creditData.createdAt = new Date().toISOString(); creditData.userId = authUser.uid; await withTimeout(db.collection('credits').add(creditData), 10000); showToast('Кредит добавлен'); }
+    if (isEdit && saveId) { creditData.userId = authUser.uid; await db.collection('credits').doc(saveId).update(creditData); showToast('Кредит обновлён'); }
+    else { creditData.paid = false; creditData.completed = false; creditData.partial = 0; creditData.lastResetMonth = currentMonthKey; creditData.createdAt = new Date().toISOString(); creditData.userId = authUser.uid; await db.collection('credits').add(creditData); showToast('Кредит добавлен'); }
     haptic(20); closeForm(); resetForm();
   } catch (e) { console.error(e); showToast(e.code === 'timeout' ? 'Сервер не отвечает' : 'Ошибка сохранения'); }
   finally { _isSaving = false; saveBtn.disabled = false; saveBtn.textContent = isEdit ? 'Сохранить' : 'Добавить'; }
@@ -739,8 +751,8 @@ async function handleCardSave() {
   try {
     const effectiveResetDay = resetDay || getResetDayFor({ day: day }, true); const currentMonthKey = getPeriodKeyForToday(effectiveResetDay);
     const cardData = { name, bank, amount, payments, day, resetDay: resetDay || null, userId: authUser.uid, type: 'creditcard' };
-    if (wasEditMode && wasEditId) { cardData.lastResetMonth = currentMonthKey; await withTimeout(db.collection('credits').doc(wasEditId).update(cardData), 10000); showToast('Карта обновлена'); }
-    else { cardData.donePayments = 0; cardData.lastResetMonth = currentMonthKey; cardData.createdAt = new Date().toISOString(); await withTimeout(db.collection('credits').add(cardData), 10000); showToast('Карта добавлена'); }
+    if (wasEditMode && wasEditId) { cardData.lastResetMonth = currentMonthKey; await db.collection('credits').doc(wasEditId).update(cardData); showToast('Карта обновлена'); }
+    else { cardData.donePayments = 0; cardData.lastResetMonth = currentMonthKey; cardData.createdAt = new Date().toISOString(); await db.collection('credits').add(cardData); showToast('Карта добавлена'); }
     haptic(20); closeCardForm();
   } catch (e) { console.error(e); showToast(e.code === 'timeout' ? 'Сервер не отвечает' : 'Ошибка'); }
   finally { _isCardSaving = false; btn.disabled = false; btn.textContent = wasEditMode ? 'Сохранить' : 'Добавить карту'; }
@@ -1014,7 +1026,17 @@ function updateEmailStatusUI() {
 }
 
 // ========== АУТЕНТИФИКАЦИЯ ==========
-async function resolveEmailFromNick(nick) { if (!db) return null; try { const doc = await db.collection('usernames').doc(nick.toLowerCase()).get(); if (doc.exists && doc.data().email) return doc.data().email; return null; } catch (e) { return null; } }
+async function resolveEmailFromNick(nick) {
+  if (!db) {
+    const error = new Error('База данных недоступна');
+    error.code = 'unavailable';
+    throw error;
+  }
+  const doc = await db.collection('usernames').doc(String(nick).trim().toLowerCase()).get();
+  if (!doc.exists) return null;
+  const data = doc.data() || {};
+  return typeof data.email === 'string' && data.email.includes('@') ? data.email : null;
+}
 async function sendVerificationEmail() {
   if (!authUser) return;
   if (authUser.emailVerified) { showToast('Почта уже подтверждена'); updateEmailStatusUI(); return; }
@@ -1061,7 +1083,7 @@ async function doPasswordReset() {
         setPasswordResetStatus('Никнейм должен содержать от 3 до 20 символов: латинские буквы, цифры или _.', 'error');
         return;
       }
-      email = await withTimeout(resolveEmailFromNick(value.toLowerCase()), 15000, 'timeout');
+      email = await resolveEmailFromNick(value.toLowerCase());
       if (!email) {
         setPasswordResetStatus('Не удалось найти аккаунт по этому никнейму. Проверьте написание или укажите email.', 'error');
         return;
@@ -1070,15 +1092,17 @@ async function doPasswordReset() {
       setPasswordResetStatus('Проверьте правильность email.', 'error');
       return;
     }
-    await withTimeout(auth.sendPasswordResetEmail(email, {
+    // Firebase Auth запрос нельзя отменить тайм-аутом Promise.race:
+    // письмо могло бы уйти после сообщения об ошибке и повторного нажатия.
+    await auth.sendPasswordResetEmail(email, {
       url: window.location.origin + window.location.pathname,
       handleCodeInApp: false
-    }), 20000, 'timeout');
+    });
     setPasswordResetStatus('Если аккаунт существует, письмо со ссылкой для сброса пароля отправлено на привязанную электронную почту. Проверьте также папку «Спам».', 'success');
     if (btn) btn.textContent = 'Отправить письмо ещё раз';
   } catch (e) {
     console.error('Password reset error:', e);
-    if (e.code === 'timeout' || e.code === 'auth/network-request-failed' || e.code === 'unavailable') setPasswordResetStatus('Не удалось связаться с сервером. Проверьте интернет и попробуйте ещё раз.', 'error');
+    if (e.code === 'auth/network-request-failed' || e.code === 'unavailable' || e.code === 'deadline-exceeded') setPasswordResetStatus('Не удалось связаться с сервером. Проверьте интернет и попробуйте ещё раз.', 'error');
     else if (e.code === 'auth/too-many-requests') setPasswordResetStatus('Слишком много запросов. Подождите немного и попробуйте позже.', 'error');
     else if (e.code === 'auth/invalid-email') setPasswordResetStatus('Проверьте правильность email.', 'error');
     else if (e.code === 'auth/user-not-found') setPasswordResetStatus('Если аккаунт существует, письмо будет отправлено на привязанную почту.', 'success');
@@ -1101,7 +1125,7 @@ async function doAuth() {
       let email = loginOrEmail;
       if (!loginOrEmail.includes('@')) { const resolved = await resolveEmailFromNick(loginOrEmail); if (!resolved) { showToast('Не найден'); btn.disabled = false; btn.textContent = 'Войти'; return; } email = resolved; }
       if (!sessionStorage.getItem('session_started')) { ls.rm(PIN_K); ls.rm(PIN_LEN_K); ls.rm(PIN_FAIL_K); ls.rm(BIO_K); ls.rm('crt_bio_cred_id'); biometricEnabled = false; }
-      const userCred = await withTimeout(auth.signInWithEmailAndPassword(email, pass), 20000, 'signin');
+      const userCred = await auth.signInWithEmailAndPassword(email, pass);
       const user = userCred.user;
       db.collection('users').doc(user.uid).set({ email: user.email, displayName: user.displayName, emailVerified: user.emailVerified }, { merge: true }).catch(() => { });
       if (user.displayName) db.collection('usernames').doc(user.displayName.toLowerCase()).set({ uid: user.uid, email: user.email }, { merge: true }).catch(() => { });
@@ -1110,8 +1134,8 @@ async function doAuth() {
       if (e.code === 'timeout') msg = 'Сервер не отвечает. Проверьте интернет';
       else if (e.code === 'auth/user-not-found' || e.code === 'auth/wrong-password' || e.code === 'auth/invalid-credential') msg = 'Неверный email/логин или пароль';
       else if (e.code === 'auth/invalid-email') msg = 'Некорректный email';
-      else if (e.code === 'auth/network-request-failed') msg = 'Нет сети или заблокировано';
-      else msg = e.message;
+      else if (e.code === 'auth/network-request-failed' || e.code === 'unavailable' || e.code === 'deadline-exceeded') msg = 'Нет сети или сервер временно недоступен';
+      else msg = e.message || 'Не удалось выполнить вход';
       showToast(msg); btn.disabled = false; btn.textContent = 'Войти';
     }
     return;
@@ -1126,16 +1150,23 @@ async function doAuth() {
   if (!login.match(/^[a-zA-Z0-9_]{3,20}$/)) { showToast('Логин: 3-20 символов'); return; }
   const btn = document.getElementById('authBtn'); btn.disabled = true; btn.textContent = 'Создание...';
   let createdUser = null;
+  let usernameRef = null;
+  let usernameCreated = false;
   try {
-    const userCred = await withTimeout(auth.createUserWithEmailAndPassword(email, pass), 20000, 'signup');
+    const userCred = await auth.createUserWithEmailAndPassword(email, pass);
     createdUser = userCred.user;
-    const loginLower = login.toLowerCase(); const usernameRef = db.collection('usernames').doc(loginLower);
-    try {
-      await withTimeout(db.runTransaction(async (transaction) => { const doc = await transaction.get(usernameRef); if (doc.exists) throw new Error('Логин уже занят'); transaction.set(usernameRef, { uid: createdUser.uid, email: email }); }), 15000);
-    } catch (txError) { await createdUser.delete(); throw txError; }
+    const loginLower = login.toLowerCase(); usernameRef = db.collection('usernames').doc(loginLower);
+    await db.runTransaction(async (transaction) => {
+      const doc = await transaction.get(usernameRef);
+      if (doc.exists) throw new Error('Логин уже занят');
+      transaction.set(usernameRef, { uid: createdUser.uid, email: email });
+    });
+    usernameCreated = true;
     await createdUser.updateProfile({ displayName: login });
-    db.collection('users').doc(createdUser.uid).set({ email, displayName: login, emailVerified: false }).catch(() => { });
-    createdUser.sendEmailVerification({ url: window.location.origin + window.location.pathname, handleCodeInApp: false }).catch(() => { });
+    await db.collection('users').doc(createdUser.uid).set({ email, displayName: login, emailVerified: false });
+    // Отправка письма не должна отменять успешно созданный аккаунт.
+    try { await createdUser.sendEmailVerification({ url: window.location.origin + window.location.pathname, handleCodeInApp: false }); }
+    catch (mailError) { console.warn('Email verification could not be sent:', mailError); showToast('Аккаунт создан. Письмо подтверждения пока не отправлено'); }
     showToast('✅ Аккаунт создан!');
     await auth.signOut();
     isLoginMode = true;
@@ -1146,9 +1177,27 @@ async function doAuth() {
     document.querySelector('.auth-switch-link').innerHTML = 'Нет аккаунта? <span>Зарегистрироваться</span>';
     document.getElementById('emailFieldLabel').textContent = 'Email или Логин'; document.getElementById('authEmailOrNick').placeholder = 'email@example.com или ваш логин'; document.getElementById('authEmailOrNick').value = email;
   } catch (e) {
+    // Если регистрация успела создать Auth-пользователя, но не смогла
+    // завершить профиль, удаляем только созданные этой попыткой данные.
+    if (createdUser) {
+      try {
+        if (usernameCreated && usernameRef) {
+          await db.runTransaction(async transaction => {
+            const snap = await transaction.get(usernameRef);
+            if (snap.exists && snap.data().uid === createdUser.uid) transaction.delete(usernameRef);
+          });
+        }
+        await db.collection('users').doc(createdUser.uid).delete().catch(() => {});
+        await createdUser.delete();
+      } catch (cleanupError) {
+        console.error('Registration rollback incomplete:', cleanupError);
+        showToast('Регистрация прервалась. Аккаунт мог быть создан частично — не повторяйте регистрацию с тем же email, пока не проверим состояние');
+        btn.disabled = false; btn.textContent = 'Зарегистрироваться';
+        return;
+      }
+    }
     let msg = 'Ошибка';
-    if (e.code === 'timeout') msg = 'Сервер не отвечает. Попробуйте ещё раз';
-    else if (e.message === 'Логин уже занят') msg = 'Логин уже занят';
+    if (e.message === 'Логин уже занят') msg = 'Логин уже занят';
     else if (e.code === 'auth/email-already-in-use') msg = 'Email уже используется';
     else if (e.code === 'auth/invalid-email') msg = 'Некорректный email';
     else if (e.code === 'auth/weak-password') msg = 'Слабый пароль';
@@ -1237,7 +1286,8 @@ async function saveAccountChanges() {
         await db.collection('users').doc(uid).set({ displayName: newNick }, { merge: true });
         nicknameChanged = true;
       } catch (profileError) {
-        // Откатываем индекс логина, если профиль Firebase не обновился.
+        // Откатываем индекс и displayName, если обновление профиля не завершилось.
+        try { if (authUser.displayName !== oldNick) await authUser.updateProfile({ displayName: oldNick }); } catch (restoreError) { console.error('Nickname restore failed:', restoreError); }
         await db.runTransaction(async transaction => {
           const newSnap = await transaction.get(newRef);
           if (newSnap.exists && newSnap.data().uid === uid) transaction.delete(newRef);
